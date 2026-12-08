@@ -9,13 +9,19 @@ async function getJson(name) {
   return res.json();
 }
 
-const [charTable, uniequip] = await Promise.all([
+// キャラ本体 + モジュール一覧 + スキル説明 + モジュール効果（後ろ3つは取れなくても続行）
+const [charTable, uniequip, skills, battleEquip, ranges] = await Promise.all([
   getJson('character_table'),
-  getJson('uniequip_table').catch(() => ({})), // モジュール表が取れなくても続行
+  getJson('uniequip_table').catch(() => ({})),
+  getJson('skill_table').catch(() => ({})),
+  getJson('battle_equip_table').catch(() => ({})),
+  getJson('range_table').catch(() => ({})),
 ]);
 
+let data = buildOperators(charTable, uniequip, skills, battleEquip, ranges);
+const noEffect = data.operators.filter((o) => !o.effects.some((e) => e.src === 'skill') && o.skills).length;
+if (noEffect) console.log(`スキル説明が取れなかったキャラ: ${noEffect}人`);
 const out = new URL('../data/operators.json', import.meta.url);
-let data = buildOperators(charTable, uniequip);
 
 // ゲームデータの更新が止まっているので、攻略 wiki（arknights.wikiru.jp）のキャラ一覧から新キャラを足す
 let oldOps = [];

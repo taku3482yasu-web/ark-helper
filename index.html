@@ -39,6 +39,11 @@
         </div>
         <p class="hint roster-hint">左の□で所持チェック、名前をタップで昇進・スキルなどを編集</p>
       </div>
+      <details id="growBox" class="card">
+        <summary>育成のおすすめ</summary>
+        <p class="hint">最近見たステージ・編成に設定したステージ・自分の条件セットで「手持ちの誰も満たせない役割」を、誰をどこまで育てれば埋められるかを出します</p>
+        <div id="growList"></div>
+      </details>
       <ul id="rosterList" class="oplist"></ul>
       <div id="bulkBar" class="bulk-bar" hidden>
         <div class="row"><b id="bulkCount"></b>
@@ -95,6 +100,7 @@
       <p id="dataDetail" class="muted small"></p>
       <button id="reloadData" class="btn">最新データを再取得</button>
       <button id="clearNew" class="btn ghost">NEW表示をすべて消す</button>
+      <button id="trustAll" class="btn ghost">所持キャラの信頼度を全員200%にする</button>
 
       <h2>バックアップ</h2>
       <p class="muted small">手持ち・編成・ステージはこの端末のブラウザに保存されます。機種変更や別の端末で使うときは書き出し→読み込みしてください。</p>
