@@ -4,7 +4,7 @@ import { ROLES, analyzeStage, parseDanger } from './stages.js';
 // ===== 保存まわり =====
 const KEY = {
   data: 'akh_data', roster: 'akh_roster', teams: 'akh_teams', stages: 'akh_stages',
-  known: 'akh_known', newIds: 'akh_new', ui: 'akh_ui', notes: 'akh_stageNotes',
+  known: 'akh_known', newIds: 'akh_new', ui: 'akh_ui', notes: 'akh_stageNotes', edits: 'akh_opEdits',
 };
 const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { toast('保存できませんでした（容量不足？）'); } };
@@ -20,6 +20,8 @@ let stages = load(KEY.stages, []);
 let newIds = load(KEY.newIds, []);
 let ui = load(KEY.ui, { team: null, stage: 'p_air', prof: '' });
 ui.recent = ui.recent || [];
+let edits = load(KEY.edits, {});  // 自分で直したキャラのデータ { charId: {rarity, prof, subName, pos, tags, skills, modules} }
+let bulk = null;                    // まとめて変更中なら選んだキャラの Set
 let notes = load(KEY.notes, {});   // ゲームステージごとの攻略メモ { stageId: {memo, videos:[], rec:[]} }
 let STAGES = null;                  // data/stages.json（Actionsで生成）
 let STAGEMAP = {};
@@ -179,8 +181,25 @@ async function loadData(force = false) {
   setData(data);
 }
 
+// レア度ごとの昇進ごとの最大レベル・スキル数（ゲームの決まり）
+const LEVELS = { 6: [50, 80, 90], 5: [50, 70, 80], 4: [45, 60, 70], 3: [40, 55], 2: [30, 30], 1: [30] };
+const SKILLS = { 6: 3, 5: 2, 4: 2, 3: 1, 2: 0, 1: 0 };
+
+// 元のデータに、自分で直した分を重ねる
+function applyEdit(o, subIds) {
+  const e = edits[o.id];
+  if (!e) return o;
+  const r = { ...o, ...e, edited: true };
+  if (e.rarity && e.rarity !== o.rarity) r.maxLevels = LEVELS[e.rarity] || o.maxLevels;
+  if (e.skills == null && e.rarity && e.rarity !== o.rarity) r.skills = SKILLS[e.rarity] ?? o.skills;
+  if (e.subName && e.subName !== o.subName) r.sub = subIds[e.subName] || e.subName;
+  return r;
+}
+
 function setData(data) {
-  DATA = data; OPS = data.operators; OPMAP = Object.fromEntries(OPS.map((o) => [o.id, o]));
+  const subIds = {};
+  data.operators.forEach((o) => { if (o.subName && !subIds[o.subName]) subIds[o.subName] = o.sub; });
+  DATA = data; OPS = data.operators.map((o) => applyEdit(o, subIds)); OPMAP = Object.fromEntries(OPS.map((o) => [o.id, o]));
   ALL_TAGS = [...new Set(OPS.flatMap((o) => o.tags))].sort((a, b) => a.localeCompare(b, 'ja'));
   const subMap = new Map();
   OPS.forEach((o) => { if (o.sub && !subMap.has(o.sub)) subMap.set(o.sub, { id: o.sub, name: o.subName, prof: o.prof }); });
@@ -237,10 +256,13 @@ function renderProfChips() {
 
 function opRow(op, { check = true } = {}) {
   const own = owned(op.id);
-  return `<li class="op r${op.rarity} ${own ? '' : 'not'}" data-id="${op.id}">
-    ${check ? `<input type="checkbox" class="check" ${own ? 'checked' : ''} aria-label="所持">` : ''}
+  const box = bulk && check
+    ? `<input type="checkbox" class="check pick" ${bulk.has(op.id) ? 'checked' : ''} aria-label="選ぶ">`
+    : check ? `<input type="checkbox" class="check" ${own ? 'checked' : ''} aria-label="所持">` : '';
+  return `<li class="op r${op.rarity} ${own ? '' : 'not'} ${bulk?.has(op.id) ? 'picked' : ''}" data-id="${op.id}">
+    ${box}
     <div class="main">
-      <div class="name">${esc(op.name)}${isNew(op.id) ? '<span class="new">NEW</span>' : ''}</div>
+      <div class="name">${esc(op.name)}${isNew(op.id) ? '<span class="new">NEW</span>' : ''}${op.edited ? '<span class="edited">直した</span>' : ''}</div>
       <div class="sub">${stars(op.rarity)} ${PROFESSIONS[op.prof]}・${esc(op.subName)} ／ ${op.tags.map(esc).join(' ')}</div>
     </div>
     <div class="stat">${statText(op.id)}</div>
@@ -262,11 +284,50 @@ function renderRoster() {
   $('#ownCount').textContent = `所持 ${ownN}/${OPS.length}`;
   const ul = $('#rosterList');
   ul.innerHTML = list.length ? list.map((o) => opRow(o)).join('') : '<li class="empty-msg">該当なし</li>';
+  rosterShown = list.map((o) => o.id);
+  renderBulkBar();
 }
+let rosterShown = [];
+
+// ===== まとめて変更 =====
+$('#bulkBtn').onclick = () => { bulk = bulk ? null : new Set(); $('#bulkBtn').classList.toggle('on', !!bulk); renderRoster(); };
+function renderBulkBar() {
+  const bar = $('#bulkBar');
+  bar.hidden = !bulk;
+  $('#bulkBtn').textContent = bulk ? 'まとめて変更をやめる' : 'まとめて変更';
+  $('.roster-hint').textContent = bulk
+    ? '変えたいキャラをタップして選び、下のボタンを押してください（持っていないキャラは「持っている」になります）'
+    : '左の□で所持チェック、名前をタップで昇進・スキルなどを編集';
+  if (bulk) $('#bulkCount').textContent = `${bulk.size}人を選択中`;
+  bar.querySelectorAll('[data-bulk]').forEach((b) => (b.disabled = !bulk?.size));
+}
+$('#bulkBar').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b || !bulk) return;
+  if (b.id === 'bulkAll') { rosterShown.forEach((id) => bulk.add(id)); renderRoster(); return; }
+  if (b.id === 'bulkNone') { bulk.clear(); renderRoster(); return; }
+  const act = b.dataset.bulk; if (!act || !bulk.size) return;
+  for (const id of bulk) {
+    const op = OPMAP[id]; if (!op) continue;
+    const r = roster[id] = roster[id] || defaultEntry(op);
+    const maxE = op.maxLevels.length - 1;
+    if (act === 'allmax') { r.elite = maxE; r.level = op.maxLevels[maxE] || 1; }
+    else if (act === 'e1' || act === 'e2') { r.elite = Math.min(Number(act[1]), maxE); r.level = Math.min(r.level, op.maxLevels[r.elite] || 1); }
+    else if (act === 'lvmax') r.level = op.maxLevels[r.elite] || 1;
+    else if (act === 'skill7') { if (op.skills) r.skill = r.elite >= 1 ? 7 : 4; }
+    seen(id);
+  }
+  save(KEY.roster, roster);
+  toast(`${bulk.size}人を変更しました`);
+  renderRoster();
+});
 
 $('#rosterList').addEventListener('click', (e) => {
   const li = e.target.closest('.op'); if (!li) return;
   const id = li.dataset.id;
+  if (bulk) {
+    if (bulk.has(id)) bulk.delete(id); else bulk.add(id);
+    renderRoster(); return;
+  }
   if (e.target.classList.contains('check')) {
     if (e.target.checked) roster[id] = defaultEntry(OPMAP[id]);
     else if (confirmRemove(id)) delete roster[id];
@@ -292,6 +353,92 @@ function seen(id) {
   newIds = newIds.filter((x) => x !== id); save(KEY.newIds, newIds); renderBanner();
 }
 
+// ===== キャラのデータを直す =====
+function openDataEditor(id) {
+  const base = DATA.operators.find((o) => o.id === id); const op = OPMAP[id];
+  if (!base || !op) return;
+  const subNames = [...new Set(DATA.operators.map((o) => o.subName).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ja'));
+  const tagList = [...new Set([...ALL_TAGS, ...op.tags])];
+  const modRow = (m = {}) => `<div class="mod-row"><input type="text" class="mod-type" placeholder="種類（X・Y など）" value="${esc(m.type || '')}">
+    <input type="text" class="mod-name" placeholder="モジュール名" value="${esc(m.name || '')}"><button class="btn small ghost danger" data-delmod>×</button></div>`;
+  const pick = (name, items, cur) => `<div class="seg" data-pick="${name}">${items.map(([v, l]) =>
+    `<button data-v="${esc(v)}" class="${String(v) === String(cur) ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+  const html = `<p class="small muted">このキャラのデータを自分で直せます。直した内容はこの端末に保存され、毎日のデータ更新で消えることはありません。</p>
+    <div class="field"><label>レア度</label>${pick('rarity', [6, 5, 4, 3, 2, 1].map((r) => [r, '★' + r]), op.rarity)}</div>
+    <div class="field"><label>職業</label>${pick('prof', PROF_KEYS.map((k) => [k, PROFESSIONS[k]]), op.prof)}</div>
+    <div class="field"><label>職分</label><input type="text" id="deSub" list="deSubList" value="${esc(op.subName)}">
+      <datalist id="deSubList">${subNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div>
+    <div class="field"><label>位置</label>${pick('pos', [['近距離', '近距離'], ['遠距離', '遠距離']], op.pos)}</div>
+    <div class="field"><label>スキルの数</label>${pick('skills', [0, 1, 2, 3].map((n) => [n, n + '個']), op.skills)}</div>
+    <div class="field"><label>タグ（タップで付け外し）</label>
+      <div class="tag-pick">${tagList.map((t) => `<span class="chip ${op.tags.includes(t) ? 'on' : ''}" data-tag="${esc(t)}">${esc(t)}</span>`).join('')}</div>
+      <div class="row"><input type="text" id="deNewTag" placeholder="新しいタグ" style="flex:1"><button class="btn small ghost" id="deAddTag">足す</button></div></div>
+    <div class="field"><label>モジュール</label><div id="deMods">${op.modules.map(modRow).join('')}</div>
+      <button class="btn small ghost" id="deAddMod">＋モジュールを足す</button></div>
+    <div class="row">
+      <button class="btn" id="deSave">保存</button>
+      <button class="btn ghost" id="deBack">やめる</button>
+      ${edits[id] ? '<button class="btn ghost danger" id="deReset">元のデータに戻す</button>' : ''}
+    </div>`;
+  openSheet(op.name + ' のデータ', html);
+  const box = $('#sheetContent');
+  box.querySelectorAll('[data-pick] button').forEach((b) => (b.onclick = () => {
+    b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  const bindTag = (c) => (c.onclick = () => c.classList.toggle('on'));
+  box.querySelectorAll('[data-tag]').forEach(bindTag);
+  $('#deAddTag').onclick = () => {
+    const t = $('#deNewTag').value.trim(); if (!t) return;
+    let c = [...box.querySelectorAll('[data-tag]')].find((x) => x.dataset.tag === t);
+    if (!c) { box.querySelector('.tag-pick').insertAdjacentHTML('beforeend', `<span class="chip" data-tag="${esc(t)}">${esc(t)}</span>`); c = box.querySelector('.tag-pick').lastElementChild; bindTag(c); }
+    c.classList.add('on'); $('#deNewTag').value = '';
+  };
+  $('#deMods').onclick = (e) => { if (e.target.hasAttribute('data-delmod')) e.target.closest('.mod-row').remove(); };
+  $('#deAddMod').onclick = () => $('#deMods').insertAdjacentHTML('beforeend', modRow());
+  $('#deBack').onclick = () => openOpEditor(id);
+  if ($('#deReset')) $('#deReset').onclick = () => {
+    if (!confirm('自分で直したデータを消して、元のデータに戻しますか？')) return;
+    delete edits[id]; finishEdit(id, '元のデータに戻しました');
+  };
+  $('#deSave').onclick = () => {
+    const val = (name) => box.querySelector(`[data-pick="${name}"] button.on`)?.dataset.v;
+    const next = {
+      rarity: Number(val('rarity')), prof: val('prof'), subName: $('#deSub').value.trim(), pos: val('pos'),
+      skills: Number(val('skills')),
+      tags: [...box.querySelectorAll('[data-tag].on')].map((c) => c.dataset.tag),
+      modules: [...box.querySelectorAll('.mod-row')].map((r, i) => ({
+        id: base.modules[i]?.id || 'my_' + id + '_' + i,
+        type: r.querySelector('.mod-type').value.trim(), name: r.querySelector('.mod-name').value.trim(),
+      })).filter((m) => m.name || m.type),
+    };
+    // 元と同じところは保存しない（元のデータが更新されたらそちらが使われるように）
+    const diff = {};
+    for (const [k, v] of Object.entries(next)) {
+      const same = JSON.stringify(v) === JSON.stringify(base[k]);
+      if (!same) diff[k] = v;
+    }
+    if (diff.modules) diff.modules = next.modules;
+    if (Object.keys(diff).length) edits[id] = diff; else delete edits[id];
+    finishEdit(id, '保存しました');
+  };
+}
+function finishEdit(id, msg) {
+  save(KEY.edits, edits);
+  setData(DATA);
+  // レア度を変えたときなど、育成の記録が範囲をこえないようにそろえる
+  const op = OPMAP[id]; const r = roster[id];
+  if (op && r) {
+    r.elite = Math.min(r.elite, op.maxLevels.length - 1);
+    r.level = Math.min(r.level, op.maxLevels[r.elite] || 1);
+    r.mastery = Array.from({ length: op.skills }, (_, i) => r.mastery?.[i] || 0);
+    if (!op.skills) r.skill = 1;
+    const modIds = new Set(op.modules.map((m) => m.id));
+    r.mods = Object.fromEntries(Object.entries(r.mods || {}).filter(([k]) => modIds.has(k)));
+    save(KEY.roster, roster);
+  }
+  renderAll(); openOpEditor(id); toast(msg);
+}
+
 // ===== 下から出るシート =====
 function openSheet(title, html) {
   $('#sheetTitle').textContent = title; $('#sheetContent').innerHTML = html; $('#sheet').hidden = false;
@@ -312,7 +459,9 @@ function openOpEditor(id) {
     <div class="field"><label>所持</label>${seg('own', 0, 1, r ? 1 : 0, (v) => (v ? '持っている' : '持っていない'))}</div>`;
   if (r) {
     const maxLv = op.maxLevels[r.elite] || 1;
-    html += `<div class="field"><label>昇進</label>${seg('elite', 0, maxElite, r.elite, (v) => '昇進' + v)}</div>
+    const allMax = r.elite === maxElite && r.level === (op.maxLevels[maxElite] || 1);
+    html += `<button class="all-max" data-allmax ${allMax ? 'disabled' : ''}>${allMax ? '昇進・レベルは最大です' : `昇進${maxElite}・Lv${op.maxLevels[maxElite] || 1} にする（まとめて MAX）`}</button>
+      <div class="field"><label>昇進</label>${seg('elite', 0, maxElite, r.elite, (v) => '昇進' + v)}</div>
       <div class="field"><label>レベル：<b id="lvVal">${r.level}</b> / ${maxLv}</label>
         <div class="lv-btns">
           <button data-lv="-10">−10</button><button data-lv="-1">−1</button>
@@ -336,9 +485,12 @@ function openOpEditor(id) {
       if (r.elite < 2) html += '<p class="hint">モジュールは昇進2から解放されます</p>';
     }
   }
+  html += `<div class="data-edit"><button class="btn small ghost" data-editdata>キャラのデータを直す（レア度・職分・タグ・モジュール）</button>
+    ${op.edited ? '<span class="small muted">自分で直したデータを使っています</span>' : ''}</div>`;
   openSheet(op.name, html);
 
   const box = $('#sheetContent');
+  box.querySelector('[data-editdata]').onclick = () => openDataEditor(id);
   box.querySelectorAll('[data-seg] button').forEach((b) => (b.onclick = () => {
     const name = b.parentElement.dataset.seg; const v = Number(b.dataset.v);
     if (name === 'own') {
@@ -356,6 +508,12 @@ function openOpEditor(id) {
     }
     save(KEY.roster, roster); openOpEditor(id); renderRoster();
   }));
+  const am = box.querySelector('[data-allmax]');
+  if (am) am.onclick = () => {
+    const e = roster[id];
+    e.elite = maxElite; e.level = op.maxLevels[maxElite] || 1;
+    save(KEY.roster, roster); openOpEditor(id); renderRoster(); toast('昇進・レベルを最大にしました');
+  };
   const lv = $('#lvRange');
   if (lv) {
     const setLv = (n) => {
@@ -823,7 +981,7 @@ function matchNames(text) {
 $('#reloadData').onclick = async () => { toast('取得中…'); await loadData(true); toast('更新しました'); };
 $('#clearNew').onclick = () => { newIds = []; save(KEY.newIds, newIds); renderBanner(); renderRoster(); toast('NEW表示を消しました'); };
 
-const backup = () => JSON.stringify({ app: 'ark-helper', version: 2, exportedAt: new Date().toISOString(), roster, teams, stages, notes });
+const backup = () => JSON.stringify({ app: 'ark-helper', version: 3, exportedAt: new Date().toISOString(), roster, teams, stages, notes, edits });
 $('#exportBtn').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([backup()], { type: 'application/json' }));
@@ -838,17 +996,20 @@ function importData(text) {
     const d = JSON.parse(text);
     if (d.app !== 'ark-helper') throw new Error();
     if (!confirm('今のデータを上書きして読み込みますか？')) return;
-    roster = d.roster || {}; teams = d.teams || []; stages = d.stages || []; notes = d.notes || {};
-    save(KEY.roster, roster); save(KEY.teams, teams); save(KEY.stages, stages); saveNotes();
+    roster = d.roster || {}; teams = d.teams || []; stages = d.stages || []; notes = d.notes || {}; edits = d.edits || {};
+    save(KEY.roster, roster); save(KEY.teams, teams); save(KEY.stages, stages); saveNotes(); save(KEY.edits, edits);
+    if (DATA) setData(DATA);
     renderAll(); toast('読み込みました');
   } catch { toast('読み込めないデータです'); }
 }
 $('#importFile').onchange = async (e) => { const f = e.target.files[0]; if (f) importData(await f.text()); e.target.value = ''; };
 $('#importTextBtn').onclick = () => importData($('#importText').value);
 $('#resetBtn').onclick = () => {
-  if (!confirm('手持ち・編成・ステージをすべて消します。よろしいですか？')) return;
-  roster = {}; teams = []; stages = []; notes = {};
-  save(KEY.roster, roster); save(KEY.teams, teams); save(KEY.stages, stages); saveNotes(); renderAll(); toast('消去しました');
+  if (!confirm('手持ち・編成・ステージ・自分で直したキャラのデータをすべて消します。よろしいですか？')) return;
+  roster = {}; teams = []; stages = []; notes = {}; edits = {};
+  save(KEY.roster, roster); save(KEY.teams, teams); save(KEY.stages, stages); saveNotes(); save(KEY.edits, edits);
+  if (DATA) setData(DATA);
+  renderAll(); toast('消去しました');
 };
 
 // ===== 起動 =====

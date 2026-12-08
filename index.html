@@ -35,10 +35,21 @@
             <option value="2">★2</option><option value="1">★1</option>
           </select>
           <span id="ownCount" class="muted small"></span>
+          <button id="bulkBtn" class="btn small ghost">まとめて変更</button>
         </div>
-        <p class="hint">左の□で所持チェック、名前をタップで昇進・スキルなどを編集</p>
+        <p class="hint roster-hint">左の□で所持チェック、名前をタップで昇進・スキルなどを編集</p>
       </div>
       <ul id="rosterList" class="oplist"></ul>
+      <div id="bulkBar" class="bulk-bar" hidden>
+        <div class="row"><b id="bulkCount"></b>
+          <button class="btn small ghost" id="bulkAll">表示中を全部選ぶ</button>
+          <button class="btn small ghost" id="bulkNone">選ぶのをやめる</button></div>
+        <div class="bulk-acts">
+          <button data-bulk="allmax" class="main">昇進・Lv MAX</button>
+          <button data-bulk="e2">昇進2</button><button data-bulk="e1">昇進1</button>
+          <button data-bulk="lvmax">Lv MAX</button><button data-bulk="skill7">スキルLv7</button>
+        </div>
+      </div>
     </section>
 
     <!-- 編成 -->
