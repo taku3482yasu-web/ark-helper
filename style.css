@@ -111,6 +111,10 @@ select { min-width: 0; }
   border: 1px solid var(--line); }
 .seg button.on { background: var(--accent); color: #062433; border-color: var(--accent); font-weight: 700; }
 input[type=range] { width: 100%; accent-color: var(--accent); }
+.lv-btns { display: flex; gap: 6px; margin-bottom: 8px; }
+.lv-btns button { flex: 1; min-height: 44px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line, #3a3f4b); color: inherit; font-size: 1rem; font-weight: 700; }
+.lv-btns button:active { transform: scale(.96); }
+.lv-btns .lv-max { flex: 1.6; background: var(--accent); color: #062433; border-color: var(--accent); }
 
 .toast { position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); z-index: 30;
   background: #000c; color: #fff; padding: 9px 16px; border-radius: 999px; font-size: .88rem; }

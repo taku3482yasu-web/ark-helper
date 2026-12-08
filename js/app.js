@@ -268,11 +268,21 @@ $('#rosterList').addEventListener('click', (e) => {
   const li = e.target.closest('.op'); if (!li) return;
   const id = li.dataset.id;
   if (e.target.classList.contains('check')) {
-    if (e.target.checked) roster[id] = defaultEntry(OPMAP[id]); else delete roster[id];
+    if (e.target.checked) roster[id] = defaultEntry(OPMAP[id]);
+    else if (confirmRemove(id)) delete roster[id];
+    else { e.target.checked = true; return; }
     seen(id); save(KEY.roster, roster); renderRoster();
   } else openOpEditor(id);
 });
 ['#rosterSearch', '#ownFilter', '#rarityFilter'].forEach((s) => $(s).addEventListener('input', renderRoster));
+
+// 「持っていない」にすると育成の記録（昇進・レベルなど）が消えるので、消していいか聞く
+function confirmRemove(id) {
+  const op = OPMAP[id]; const r = roster[id];
+  if (!r) return true;
+  return confirm(`${op?.name || ''} を「持っていない」にしますか？
+昇進${r.elite}・Lv${r.level} などの記録が消えます。`);
+}
 
 function defaultEntry(op) {
   return { elite: 0, level: 1, pot: 1, skill: 1, mastery: Array(op?.skills || 0).fill(0), mods: {} };
@@ -304,7 +314,12 @@ function openOpEditor(id) {
     const maxLv = op.maxLevels[r.elite] || 1;
     html += `<div class="field"><label>昇進</label>${seg('elite', 0, maxElite, r.elite, (v) => '昇進' + v)}</div>
       <div class="field"><label>レベル：<b id="lvVal">${r.level}</b> / ${maxLv}</label>
-        <input type="range" id="lvRange" min="1" max="${maxLv}" value="${r.level}"></div>
+        <div class="lv-btns">
+          <button data-lv="-10">−10</button><button data-lv="-1">−1</button>
+          <button data-lv="1">＋1</button><button data-lv="10">＋10</button>
+          <button data-lv="max" class="lv-max">Lv MAX</button>
+        </div>
+        <input type="range" id="lvRange" min="1" max="${maxLv}" value="${r.level}" aria-label="レベル"></div>
       <div class="field"><label>潜在</label>${seg('pot', 1, 6, r.pot)}</div>`;
     if (op.skills) {
       html += `<div class="field"><label>スキルレベル</label>${seg('skill', 1, 7, r.skill)}</div>`;
@@ -326,7 +341,11 @@ function openOpEditor(id) {
   const box = $('#sheetContent');
   box.querySelectorAll('[data-seg] button').forEach((b) => (b.onclick = () => {
     const name = b.parentElement.dataset.seg; const v = Number(b.dataset.v);
-    if (name === 'own') { if (v) roster[id] = roster[id] || defaultEntry(op); else delete roster[id]; }
+    if (name === 'own') {
+      if (v) roster[id] = roster[id] || defaultEntry(op);
+      else if (confirmRemove(id)) delete roster[id];
+      else return;
+    }
     else {
       const e = roster[id];
       if (name === 'elite') { e.elite = v; e.level = Math.min(e.level, op.maxLevels[v] || 1); }
@@ -339,8 +358,18 @@ function openOpEditor(id) {
   }));
   const lv = $('#lvRange');
   if (lv) {
+    const setLv = (n) => {
+      const max = Number(lv.max);
+      roster[id].level = Math.max(1, Math.min(max, n));
+      lv.value = roster[id].level; $('#lvVal').textContent = roster[id].level;
+      save(KEY.roster, roster); renderRoster();
+    };
     lv.oninput = () => { $('#lvVal').textContent = lv.value; };
-    lv.onchange = () => { roster[id].level = Number(lv.value); save(KEY.roster, roster); renderRoster(); };
+    lv.onchange = () => setLv(Number(lv.value));
+    box.querySelectorAll('[data-lv]').forEach((b) => (b.onclick = () => {
+      const d = b.dataset.lv;
+      setLv(d === 'max' ? Number(lv.max) : roster[id].level + Number(d));
+    }));
   }
 }
 
