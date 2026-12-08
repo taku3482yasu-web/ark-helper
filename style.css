@@ -137,3 +137,19 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 details summary { cursor: pointer; font-weight: 700; padding: 4px 0; }
 a { color: var(--accent); }
 .links a { display: inline-block; margin: 3px 10px 3px 0; font-size: .88rem; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.stats span { background: var(--panel2); border-radius: 8px; padding: 6px; font-size: .72rem; color: var(--muted); text-align: center; }
+.stats b { display: block; color: var(--text); font-size: .95rem; }
+.effect { padding: 8px 0; border-top: 1px solid var(--line); }
+.effect.locked { opacity: .6; }
+.bd.role { background: #173a2a; color: var(--ok); }
+.next { margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--warn); }
+.slot.support { grid-column: span 3; border-color: var(--warn); min-height: 44px; }
+.calcbar .row { margin: 4px 0; }
+.calcbar .seg button, [data-opcalc] button { padding: 5px 8px; min-width: 0; font-size: .82rem; }
+table.calc { width: 100%; border-collapse: collapse; font-size: .8rem; margin-top: 6px; }
+table.calc th, table.calc td { border-top: 1px solid var(--line); padding: 5px 4px; text-align: right; }
+table.calc th:first-child { text-align: left; font-weight: 600; }
+table.calc tr:first-child th { color: var(--muted); font-weight: 400; }
+table.calc tr.summon th, table.calc tr.summon td { color: var(--warn); }
+.mech { color: var(--accent); margin-top: 2px; }

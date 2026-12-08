@@ -13,7 +13,28 @@ export const ROLES = {
   burst:  { label: 'ボス用の高火力',      test: (o) => o.tags.includes('爆発力') || (o.rarity >= 6 && o.tags.includes('火力')) },
   debuff: { label: '弱化',                test: (o) => o.tags.includes('弱化') },
   cost:   { label: 'COST回復',            test: (o) => o.tags.includes('COST回復') },
+  sp:     { label: 'SP補助',              test: () => false },
+  detect: { label: '隠密対策',            test: () => false },   // 効果テキストから判定
+  elem:   { label: '元素損傷の回復',      test: () => false },
+  true:   { label: '真ダメージ',          test: () => false },
 };
+
+// 敵の能力テキスト → 能力の種類
+const ABIL = [
+  ['stealth', /隠密|透明|見えない/],
+  ['dodge', /回避/],
+  ['reflect', /反射|反撃/],
+  ['elem', /元素|神経損傷|侵蝕損傷|灼燃損傷|凋亡損傷/],
+  ['regen', /HP.{0,8}回復|自己回復|再生/],
+  ['shield', /バリア|シールド|障壁/],
+  ['silence', /沈黙/],
+  ['summon', /召喚|分裂/],
+];
+export const ABIL_LABEL = {
+  stealth: '隠密', dodge: '物理回避', reflect: '反射', elem: '元素損傷', regen: '自己回復', shield: 'バリア',
+  silence: '沈黙', summon: '召喚・分裂', ccimmune: '足止め無効',
+};
+const strip = (t) => String(t || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
 const mv = (x) => (x && typeof x === 'object' && 'm_value' in x ? x.m_value : x);
 
@@ -29,6 +50,9 @@ export function condenseEnemies(db, handbook) {
     const a = base.attributes || {};
     const h = hb[key] || {};
     const dmg = h.damageType || [];
+    const abText = (h.abilityList || []).map((x) => strip(x.text)).filter(Boolean).join(' / ');
+    const ab = ABIL.filter(([, re]) => re.test(abText)).map(([k]) => k);
+    if (['stunImmune', 'frozenImmune', 'sleepImmune', 'levitateImmune'].some((k) => mv(a[k]) === true)) ab.push('ccimmune');
     out[key] = {
       n: mv(base.name) || h.name || key,
       k: { BOSS: 'B', ELITE: 'E' }[h.enemyLevel] || 'N',
@@ -39,6 +63,8 @@ export function condenseEnemies(db, handbook) {
       res: mv(a.magicResistance) || 0,
       mag: dmg.includes('MAGIC'),
       rng: mv(base.applyWay) === 'RANGED',
+      ab,
+      abt: abText.slice(0, 120),
     };
   }
   return out;
@@ -85,17 +111,33 @@ export function analyzeStage(stage, enemyDb) {
 
   const feats = [];
   const conds = [];
-  const add = (value, reason) => {
-    if (!conds.some((c) => c.value === value)) conds.push({ type: 'role', value, reason });
+  // target：ダメージ計算で使う代表の敵
+  const add = (value, reason, target) => {
+    const c = conds.find((x) => x.value === value);
+    if (!c) conds.push({ type: 'role', value, reason, target: target?.id });
+    else if (!c.target && target) c.target = target.id;
   };
-  if (fly) { feats.push(`飛行敵 ${fly}体`); add('air', `飛行敵が${fly}体`); }
-  if (highDef.length) { feats.push('高防御の敵'); add('arts', `高防御：${highDef.slice(0, 3).map((e) => e.n).join('、')}`); }
-  if (highRes.length) { feats.push('高術耐性の敵'); add('phys', `高術耐性：${highRes.slice(0, 3).map((e) => e.n).join('、')}`); }
+  const tough = (arr, k) => [...arr].sort((a, b) => (b[k] || 0) - (a[k] || 0))[0];
+  const names = (arr) => arr.slice(0, 3).map((e) => e.n).join('、');
+  const flyers = list.filter((e) => e.fly);
+  const has = (k) => list.filter((e) => (e.ab || []).includes(k));
+  if (fly) { feats.push(`飛行敵 ${fly}体`); add('air', `飛行敵が${fly}体`, tough(flyers, 'hp')); }
+  if (highDef.length) { feats.push('高防御の敵'); add('arts', `高防御：${names(highDef)}`, tough(highDef, 'def')); }
+  if (highRes.length) { feats.push('高術耐性の敵'); add('phys', `高術耐性：${names(highRes)}`, tough(highRes, 'res')); }
   if (boss.length) {
     feats.push(`ボス：${boss.map((e) => e.n).join('、')}`);
-    add('burst', 'ボスを短時間で倒す'); add('debuff', 'ボスを弱らせる');
+    add('burst', 'ボスを短時間で倒す', boss[0]); add('debuff', 'ボスを弱らせる');
   }
-  if (total >= 50) { feats.push(`敵の数が多い（${total}体）`); add('aoe', `敵が合計${total}体`); }
+  if (total >= 50) { feats.push(`敵の数が多い（${total}体）`); add('aoe', `敵が合計${total}体`, list[0]); }
+  // 敵の特殊能力
+  const st = has('stealth'); if (st.length) { feats.push('隠密の敵'); add('detect', `隠密：${names(st)}（見えないと攻撃できない）`); add('aoe', '隠密の敵にも当たりやすい'); }
+  const dg = has('dodge'); if (dg.length) { feats.push('物理回避の敵'); add('arts', `物理回避：${names(dg)}（術は回避されない）`, dg[0]); }
+  const el = has('elem'); if (el.length) { feats.push('元素損傷'); add('elem', `元素損傷を与える：${names(el)}`); }
+  const sh = [...has('shield'), ...has('regen')]; if (sh.length) { feats.push('バリア・自己回復の敵'); add('burst', `バリア・自己回復：${names(sh)}`, sh[0]); add('true', '防御や耐性を無視して削れる'); }
+  const rf = has('reflect'); if (rf.length) { feats.push('反射ダメージの敵'); add('heal', `反射：${names(rf)}`); }
+  if (has('silence').length) feats.push('オペレーターを沈黙させる敵');
+  if (has('summon').length) feats.push('召喚・分裂する敵');
+  if (has('ccimmune').length) feats.push('足止めが効きにくい敵');
   if (stage.hole) { feats.push('穴マスあり'); add('shift', '穴に落とせば一撃'); }
   if (total && mag / total >= 0.3) { feats.push('術攻撃の敵が多い'); add('heal', '術ダメージは重装でも防ぎにくい'); }
   if (total && rng / total >= 0.4) { feats.push('遠距離攻撃の敵が多い'); add('heal', '遠くから削られる'); }
