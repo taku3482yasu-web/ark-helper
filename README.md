@@ -22,14 +22,18 @@
 ステージ分析は Actions を1回動かして `data/stages.json` ができてから使えます。キャラ一覧は `data/operators.json` ができる前でも、アプリが直接ゲームデータを取りに行くので動きます（初回だけ少し重い）。
 
 ## データについて
-- キャラデータ: [Kengxxiao/ArknightsGameData_YoStar](https://github.com/Kengxxiao/ArknightsGameData_YoStar) の `ja_JP`
-- 日本版で実装されたあと、このリポジトリが更新されてから反映されます
+- キャラデータ: [Kengxxiao/ArknightsGameData_YoStar](https://github.com/Kengxxiao/ArknightsGameData_YoStar) の `ja_JP`（スキル数・モジュールなど細かいデータ）
+- このリポジトリの日本版は 2025年11月で更新が止まっているため、[アークナイツ攻略 wiki](https://arknights.wikiru.jp/) の「キャラクター一覧」から、ゲームデータにいないキャラ（名前・レア度・職業・職分・募集タグ）を毎日足します（`scripts/wikiru.mjs`）
+  - wiki から足したキャラは id が `wikiru_〜`、`src: "wikiru"`。モジュールは空、最大レベル・スキル数はレア度から決めた値
+  - 「統合戦略・保全駐在限定キャラ」は入れません。アーミヤ（前衛）・アーミヤ（医療）は別のキャラとして入ります
+  - wiki が読めなかった日は、前に足したキャラをそのまま残します
 - 「ステージで活躍するキャラ」はゲームデータに入っていないので、ステージ条件とおすすめキャラは自分で登録する方式です（汎用プリセット6種入り）
 
 ## ファイル構成
 - `index.html` / `style.css` / `js/app.js` … アプリ本体
 - `js/transform.js` … ゲームデータ → アプリ用データの変換（ブラウザと Actions で共用）
 - `scripts/update-data.mjs` … キャラデータ更新（Actions）
+- `scripts/wikiru.mjs` … 攻略 wiki のキャラ一覧を読んで、足りないキャラを足す
 - `scripts/update-stages.mjs` … ステージ・敵データ更新（Actions）。初回はステージ数が多いので数分かかります。2回目以降は新しいステージだけ取得
 - `js/stages.js` … 敵構成の分析ルール（どの敵がいたら何の役割が必要か）。判定を調整したいときはここ
 - `.github/workflows/update-data.yml` … 毎日の自動更新設定
