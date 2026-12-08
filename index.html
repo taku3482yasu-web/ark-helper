@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14161a">
+  <title>アークナイツ編成ヘルパー</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>編成ヘルパー</h1>
+    <span id="dataInfo" class="muted small"></span>
+  </header>
+
+  <div id="newBanner" class="banner" hidden></div>
+
+  <main>
+    <!-- 手持ち -->
+    <section id="tab-roster" class="tab active">
+      <div class="toolbar">
+        <input id="rosterSearch" type="search" placeholder="名前で検索">
+        <div class="chips" id="profFilter"></div>
+        <div class="row">
+          <select id="ownFilter">
+            <option value="all">すべて</option>
+            <option value="own">所持のみ</option>
+            <option value="not">未所持のみ</option>
+            <option value="new">NEWのみ</option>
+          </select>
+          <select id="rarityFilter">
+            <option value="0">全レア度</option>
+            <option value="6">★6</option><option value="5">★5</option>
+            <option value="4">★4</option><option value="3">★3</option>
+            <option value="2">★2</option><option value="1">★1</option>
+          </select>
+          <span id="ownCount" class="muted small"></span>
+        </div>
+        <p class="hint">左の□で所持チェック、名前をタップで昇進・スキルなどを編集</p>
+      </div>
+      <ul id="rosterList" class="oplist"></ul>
+    </section>
+
+    <!-- 編成 -->
+    <section id="tab-team" class="tab">
+      <div class="row">
+        <select id="teamSelect"></select>
+        <button id="teamNew" class="btn small">＋新規</button>
+        <button id="teamRename" class="btn small ghost">名前</button>
+        <button id="teamDelete" class="btn small ghost danger">削除</button>
+      </div>
+      <div class="row">
+        <label class="muted small">ステージ</label>
+        <select id="teamStage"></select>
+      </div>
+      <div id="slots" class="slots"></div>
+      <div id="analysis"></div>
+    </section>
+
+    <!-- ステージ -->
+    <section id="tab-stage" class="tab">
+      <div class="seg mode" id="stageMode">
+        <button data-mode="game" class="on">ゲームのステージ</button>
+        <button data-mode="custom">自分の条件セット</button>
+      </div>
+      <div id="stageGame">
+        <input id="gsSearch" type="search" placeholder="ステージ番号・名前で検索（例：1-7、H8-4）">
+        <ul id="gsResults" class="stlist"></ul>
+        <div id="gsView"></div>
+      </div>
+      <div id="stageCustom" hidden>
+        <div class="row">
+          <select id="stageSelect"></select>
+          <button id="stageNew" class="btn small">＋新規</button>
+          <button id="stageEdit" class="btn small ghost">編集</button>
+        </div>
+        <div id="stageView"></div>
+      </div>
+    </section>
+
+    <!-- 設定 -->
+    <section id="tab-settings" class="tab">
+      <h2>データ</h2>
+      <p id="dataDetail" class="muted small"></p>
+      <button id="reloadData" class="btn">最新データを再取得</button>
+      <button id="clearNew" class="btn ghost">NEW表示をすべて消す</button>
+
+      <h2>バックアップ</h2>
+      <p class="muted small">手持ち・編成・ステージはこの端末のブラウザに保存されます。機種変更や別の端末で使うときは書き出し→読み込みしてください。</p>
+      <button id="exportBtn" class="btn">書き出し（ファイル）</button>
+      <button id="copyBtn" class="btn ghost">書き出し（コピー）</button>
+      <label class="btn ghost">読み込み<input id="importFile" type="file" accept="application/json" hidden></label>
+      <textarea id="importText" placeholder="コピーしたデータをここに貼り付けて「貼り付けから読み込み」"></textarea>
+      <button id="importTextBtn" class="btn ghost">貼り付けから読み込み</button>
+
+      <h2>リセット</h2>
+      <button id="resetBtn" class="btn danger">すべてのデータを消す</button>
+
+      <p class="muted small credit">キャラデータ: Kengxxiao/ArknightsGameData_YoStar（日本版）。非公式のファンツールです。</p>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="roster" class="active">手持ち</button>
+    <button data-tab="team">編成</button>
+    <button data-tab="stage">ステージ</button>
+    <button data-tab="settings">設定</button>
+  </nav>
+
+  <!-- 下から出るシート（編集画面・キャラ選択などで共用） -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-bg" data-close></div>
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <strong id="sheetTitle"></strong>
+        <button class="btn small ghost" data-close>閉じる</button>
+      </div>
+      <div id="sheetContent"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "ark-helper",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "update-data": "node scripts/update-data.mjs"
+  }
+}
