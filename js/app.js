@@ -310,7 +310,7 @@ $('#bulkBar').addEventListener('click', (e) => {
     const op = OPMAP[id]; if (!op) continue;
     const r = roster[id] = roster[id] || defaultEntry(op);
     const maxE = op.maxLevels.length - 1;
-    if (act === 'allmax') { r.elite = maxE; r.level = op.maxLevels[maxE] || 1; }
+    if (act === 'allmax') { r.elite = maxE; r.level = op.maxLevels[maxE] || 1; if (op.skills) r.skill = 7; }
     else if (act === 'e1' || act === 'e2') { r.elite = Math.min(Number(act[1]), maxE); r.level = Math.min(r.level, op.maxLevels[r.elite] || 1); }
     else if (act === 'lvmax') r.level = op.maxLevels[r.elite] || 1;
     else if (act === 'skill7') { if (op.skills) r.skill = r.elite >= 1 ? 7 : 4; }
@@ -459,8 +459,10 @@ function openOpEditor(id) {
     <div class="field"><label>所持</label>${seg('own', 0, 1, r ? 1 : 0, (v) => (v ? '持っている' : '持っていない'))}</div>`;
   if (r) {
     const maxLv = op.maxLevels[r.elite] || 1;
-    const allMax = r.elite === maxElite && r.level === (op.maxLevels[maxElite] || 1);
-    html += `<button class="all-max" data-allmax ${allMax ? 'disabled' : ''}>${allMax ? '昇進・レベルは最大です' : `昇進${maxElite}・Lv${op.maxLevels[maxElite] || 1} にする（まとめて MAX）`}</button>
+    const skillTxt = op.skills ? '・スキル' : '';
+    const allMax = r.elite === maxElite && r.level === (op.maxLevels[maxElite] || 1) && (!op.skills || r.skill === 7);
+    html += `<button class="all-max" data-allmax ${allMax ? 'disabled' : ''}>${allMax ? `昇進・レベル${skillTxt}は最大です`
+      : `昇進${maxElite}・Lv${op.maxLevels[maxElite] || 1}${op.skills ? '・スキルLv7' : ''} にする（まとめて MAX）`}</button>
       <div class="field"><label>昇進</label>${seg('elite', 0, maxElite, r.elite, (v) => '昇進' + v)}</div>
       <div class="field"><label>レベル：<b id="lvVal">${r.level}</b> / ${maxLv}</label>
         <div class="lv-btns">
@@ -512,7 +514,8 @@ function openOpEditor(id) {
   if (am) am.onclick = () => {
     const e = roster[id];
     e.elite = maxElite; e.level = op.maxLevels[maxElite] || 1;
-    save(KEY.roster, roster); openOpEditor(id); renderRoster(); toast('昇進・レベルを最大にしました');
+    if (op.skills) e.skill = 7;
+    save(KEY.roster, roster); openOpEditor(id); renderRoster(); toast(`昇進・レベル${op.skills ? '・スキル' : ''}を最大にしました`);
   };
   const lv = $('#lvRange');
   if (lv) {
