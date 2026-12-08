@@ -52,7 +52,14 @@ export function parseWikiruList(html) {
 export async function fetchWikiruList() {
   const res = await fetch(WIKIRU_LIST, { headers: { 'User-Agent': 'Mozilla/5.0 (ark-helper data update)' } });
   if (!res.ok) throw new Error(`wikiru: HTTP ${res.status}`);
-  return parseWikiruList(await res.text());
+  const html = await res.text();
+  const ops = parseWikiruList(html);
+  // 読めた人数が少なすぎるときは、ページが変わったか、ブロックされた画面が返ってきたとみなす
+  if (ops.length < 300) {
+    const title = (/<title>([\s\S]*?)<\/title>/.exec(html) || [])[1] || '';
+    throw new Error(`wikiru: ${ops.length}人しか読めませんでした（${html.length}文字・タイトル「${title.trim().slice(0, 60)}」）`);
+  }
+  return ops;
 }
 
 // 名前の表記ゆれ（全角・半角、空白）をそろえて比べる
