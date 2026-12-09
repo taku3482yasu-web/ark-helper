@@ -25,10 +25,12 @@ let edits = load(KEY.edits, {});  // 自分で直したキャラのデータ { c
 let bulk = null;                    // まとめて変更中なら選んだキャラの Set
 let notes = load(KEY.notes, {});   // ゲームステージごとの攻略メモ { stageId: {memo, videos:[], rec:[]} }
 // ダメージ計算の設定：全体（まとめて）＋キャラごとの上書き
-//   talent: true/false、skill: 'none' | 'best' | 1 | 2 | 3
+//   talent: true/false、skill: 'none' | 'pref'（手持ちで決めた優先スキル）| 'smart'（優先スキル。ただし他のスキルの方が
+//   ダメージが大きい・ステージに合うときはそちら）| 'best' | 1 | 2 | 3
 //   mode: 'active'（スキル発動中）| 'avg'（SP回復込みの平均）、summon: 召喚物のダメージを含める
-let calcCfg = load(KEY.calc, { all: { talent: true, skill: 'none' }, per: {} });
+let calcCfg = load(KEY.calc, { all: { talent: true, skill: 'smart' }, per: {} });
 calcCfg.all = { mode: 'avg', summon: true, ...calcCfg.all };
+if (!calcCfg.v) { if (calcCfg.all.skill === 'none') calcCfg.all.skill = 'smart'; calcCfg.v = 2; }   // 優先スキルを入れたときの移行（前の初期値「使わない」だけ変える）
 const saveCalc = () => save(KEY.calc, calcCfg);
 const optFor = (id) => ({ ...calcCfg.all, ...(calcCfg.per[id] || {}) });
 let STAGES = null;                  // data/stages.json（Actionsで生成）
@@ -127,6 +129,7 @@ function statText(id) {
   const mods = Object.values(r.mods || {}).filter((x) => x > 0);
   if (mods.length) s += `<br>Mod${Math.max(...mods)}`;
   if (op && r.pot > 1) s += ` 潜${r.pot}`;
+  if (r.pref) s += `<br><span class="pref">優先S${r.pref}</span>`;
   return s;
 }
 
@@ -157,45 +160,75 @@ function dmgType(op) {
   if (op.prof === 'CASTER' || /術/.test(op.subName) || /術ダメージ/.test(t)) return 'arts';
   return 'phys';
 }
-// 敵1体に対する秒間ダメージ（素質・スキルの設定込み）。{dps, skill} を返す
-function dpsInfo(id, enemy, state) {
+// 手持ちで決めた優先スキル（0始まり。決めていない・まだ覚えていないなら null）
+function prefSkill(op, state) {
+  const p = roster[op.id]?.pref;
+  const n = op.skillPow?.length || op.skills || 0;
+  if (!p || p > n || !skillUnlocked(op, p - 1, state)) return null;
+  return p - 1;
+}
+const skillHasRole = (op, i, role, state) => !!role && (op.effects || []).some((e) => e.src === 'skill' && e.skill === i + 1 && e.roles.includes(role) && unlocked(e, state));
+const SWITCH_RATE = 1.15;   // 「おまかせ」で優先スキルから切り替えるのは、15%以上強いとき
+// 計算に使うスキルを選ぶ。evalFn(sk) → {v, r} | null（sk = -1 はスキルなし）。role はステージで求められる役割
+function pickSkill(op, state, o, evalFn, role) {
+  const n = op.skillPow?.length || 0;
+  const open = [...Array(n).keys()].filter((i) => skillUnlocked(op, i, state));
+  const pref = prefSkill(op, state);
+  let cands;
+  if (o.skill === 'none') cands = [-1];
+  else if (typeof o.skill === 'number') cands = o.skill <= n && open.includes(o.skill - 1) ? [o.skill - 1] : [-1];
+  else if (o.skill === 'pref' && pref != null) cands = [pref];
+  else cands = open.length ? open : [-1];   // best・smart・優先スキル未設定の pref
+  const res = cands.map((sk) => { const x = evalFn(sk); return x && { ...x, sk }; }).filter(Boolean);
+  if (!res.length) return null;
+  let best = res.reduce((a, b) => (b.v > a.v ? b : a));
+  let why = '';
+  if (o.skill === 'smart' && pref != null) {
+    const pv = res.find((x) => x.sk === pref);
+    const fitRole = res.filter((x) => skillHasRole(op, x.sk, role, state));
+    if (pv && fitRole.length && !fitRole.includes(pv)) { best = fitRole.reduce((a, b) => (b.v > a.v ? b : a)); why = 'stage'; }
+    else if (pv && (best === pv || best.v < pv.v * SWITCH_RATE)) best = pv;
+    else if (pv) why = 'dmg';
+  }
+  return { ...best, pref, why };
+}
+// 選んだスキルの短い表示（S2★＝優先どおり、S3↻＝おまかせで切り替え）
+function skillMark(d) {
+  if (!d || d.sk == null || d.sk < 0) return '';
+  return `S${d.sk + 1}${d.why ? '↻' : d.pref === d.sk ? '★' : ''}`;
+}
+const WHY_JA = { stage: 'ステージに合う', dmg: 'ダメージが大きい' };
+
+// 敵1体に対する秒間ダメージ（素質・スキルの設定込み）。{dps, skill, sk, frag, …} を返す
+function dpsInfo(id, enemy, state, role) {
   const op = OPMAP[id]; if (!op || !enemy) return null;
   const type = dmgType(op); if (type === 'heal') return null;
   // 近距離は飛行敵を攻撃できない（効果に「飛行」への攻撃がある場合を除く）
   if (enemy.fly && op.pos === '近距離' && !(op.effects || []).some((e) => e.roles.includes('air'))) return null;
   const s0 = state === undefined ? stateOf(id) : state;
   const o = optFor(id);
-  const skills = [];
-  const n = op.skillPow?.length || 0;
-  if (o.skill === 'best') { for (let i = 0; i < n; i++) if (skillUnlocked(op, i, s0)) skills.push(i); }
-  else if (typeof o.skill === 'number' && o.skill <= n && skillUnlocked(op, o.skill - 1, s0)) skills.push(o.skill - 1);
-  let best = null;
-  for (const sk of [-1, ...skills]) {
-    if (sk === -1 && o.skill !== 'none' && skills.length) continue;   // スキル指定時はスキル使用で計算
+  const best = pickSkill(op, s0, o, (sk) => {
     const r = calcOp(op, s0, enemy, { talent: o.talent, skill: sk }, type);
-    if (!r || r.dps == null) continue;
+    if (!r || r.dps == null) return null;
     let v = o.mode === 'avg' ? r.avg : r.dps;
     if (r.type === 'phys' && (enemy.ab || []).includes('dodge')) v *= 0.5;  // 物理回避はおおよそ半分
     if (o.summon) v += r.summonDps;
-    if (!best || v > best.v) best = { v, r };
-  }
-  return best && { dps: best.v, skill: best.r.skill?.name || '', targets: best.r.targets, summon: o.summon && best.r.summonDps > 0 };
+    return { v, r };
+  }, role);
+  return best && { dps: best.v, skill: best.r.skill?.name || '', sk: best.sk, pref: best.pref, why: best.why, frag: best.r.frag || 0,
+    targets: best.r.targets, summon: o.summon && best.r.summonDps > 0 };
 }
-const dpsVs = (id, enemy, state) => dpsInfo(id, enemy, state)?.dps ?? null;
-const dpsLabel = (id, enemy) => {
-  const d = dpsInfo(id, enemy); if (!d) return '';
-  return ` <span class="muted">秒間${Math.round(d.dps)}${d.skill ? '・' + esc(d.skill.split(' ')[0]) : ''}${d.targets > 1 ? `・${d.targets}体` : ''}${d.summon ? '・召喚込' : ''}</span>`;
+const dpsVs = (id, enemy, state, role) => dpsInfo(id, enemy, state, role)?.dps ?? null;
+const dpsLabel = (id, enemy, role) => {
+  const d = dpsInfo(id, enemy, undefined, role); if (!d) return '';
+  return ` <span class="muted">秒間${Math.round(d.dps)}${d.skill ? '・' + esc(d.skill.split(' ')[0]) : ''}${d.why ? '↻' : ''}${d.targets > 1 ? `・${d.targets}体` : ''}${d.summon ? '・召喚込' : ''}</span>`;
 };
 // 秒間回復量（回復役）
-function hpsOf(id) {
-  const op = OPMAP[id]; const o = optFor(id); const st0 = stateOf(id);
-  let best = 0;
-  const n = op.skillPow?.length || 0;
-  const list = o.skill === 'best' ? [...Array(n).keys()].filter((i) => skillUnlocked(op, i, st0))
-    : typeof o.skill === 'number' && skillUnlocked(op, o.skill - 1, st0) ? [o.skill - 1] : [];
-  for (const sk of list.length ? list : [-1]) best = Math.max(best, calcOp(op, st0, null, { talent: o.talent, skill: sk }, 'heal')?.hps || 0);
-  return best;
+function hpsInfo(id, state) {
+  const op = OPMAP[id]; const o = optFor(id); const st0 = state === undefined ? stateOf(id) : state;
+  return pickSkill(op, st0, o, (sk) => ({ v: calcOp(op, st0, null, { talent: o.talent, skill: sk }, 'heal')?.hps || 0 }), 'heal');
 }
+const hpsOf = (id) => hpsInfo(id)?.v || 0;
 
 function fit(id, c) {
   const op = OPMAP[id]; const st = effStats(op, stateOf(id));
@@ -203,11 +236,11 @@ function fit(id, c) {
   if (!st) return v;
   const role = c?.type === 'role' ? c.value : null;
   const tgt = c?.target && ENEMIES[c.target];
-  const d = tgt ? dpsVs(id, tgt) : null;
+  const d = tgt ? dpsVs(id, tgt, undefined, role) : null;
   if (role === 'block' || (!role && op.prof === 'TANK')) v += st.hp / 10 + st.def + st.res * 5;
   else if (['cost', 'slow', 'shift', 'sp', 'detect', 'elem'].includes(role)) v += st.dps / 3 + st.hp / 30;
   else if (role === 'heal') v += hpsOf(id) * 2;               // 秒間回復量
-  else if (d != null) v += d * 1.5 * (role === 'aoe' ? Math.min(5, dpsInfo(id, tgt)?.targets || 1) : 1); // 代表の敵に通るダメージ（範囲は対象数倍）
+  else if (d != null) v += d * 1.5 * (role === 'aoe' ? Math.min(5, dpsInfo(id, tgt, undefined, role)?.targets || 1) : 1); // 代表の敵に通るダメージ（範囲は対象数倍）
   else v += st.dps;
   // スキルLv・特化で強くなる分：その役割を持つスキルの中で一番強いもの（なければ全スキル）
   const r = stateOf(id);
@@ -655,7 +688,11 @@ function openOpEditor(id) {
       <div class="field"><label>潜在</label>${seg('pot', 1, 6, r.pot)}</div>
       <div class="field"><label>信頼度（ステータス上昇は100%で上限）</label>${seg('trust', 0, 8, Math.round((r.trust ?? 0) / 25), (v) => v * 25 + '%')}</div>`;
     if (op.skills) {
-      html += `<div class="field"><label>スキルレベル</label>${seg('skill', 1, 7, r.skill)}</div>`;
+      html += `<div class="field"><label>スキルレベル</label>${seg('skill', 1, 7, r.skill)}</div>
+        <div class="field"><label>優先するスキル（ダメージ計算・おまかせ編成で使う）</label><div class="seg" data-seg="pref">
+          <button data-v="0" class="${r.pref ? '' : 'on'}">決めない</button>${[...Array(op.skills).keys()].map((i) =>
+            `<button data-v="${i + 1}" class="${r.pref === i + 1 ? 'on' : ''}">S${i + 1}${op.skillPow?.[i]?.name ? ' ' + esc(op.skillPow[i].name.split(' ')[0]) : ''}${skillUnlocked(op, i, r) ? '' : '🔒'}</button>`).join('')}</div>
+          <p class="hint">🔒のスキルを選んだときは、覚えるまで他のスキルで計算します</p></div>`;
       if (r.elite === 2 && r.skill === 7) {
         for (let i = 0; i < op.skills; i++) {
           html += `<div class="field"><label>S${i + 1} 特化</label>${seg('m' + i, 0, 3, r.mastery?.[i] || 0, (v) => (v ? '特化' + v : 'なし'))}</div>`;
@@ -690,6 +727,7 @@ function openOpEditor(id) {
       else if (name === 'pot') e.pot = v;
       else if (name === 'trust') e.trust = v * 25;
       else if (name === 'skill') e.skill = v;
+      else if (name === 'pref') { if (v) e.pref = v; else delete e.pref; }
       else if (name[0] === 'm' && name[1] !== 'o') { e.mastery = e.mastery || []; e.mastery[Number(name.slice(1))] = v; }
       else if (name.startsWith('mod_')) { e.mods = e.mods || {}; e.mods[name.slice(4)] = v; }
     }
@@ -747,7 +785,7 @@ function opCalcHtml(op, state) {
     <div class="row"><span class="small muted">素質</span><div class="seg" data-opcalc="talent">
       ${btn('talent', 'auto', '全体設定')}${btn('talent', '1', '使う')}${btn('talent', '0', '使わない')}</div></div>
     <div class="row"><span class="small muted">スキル</span><div class="seg" data-opcalc="skill">
-      ${btn('skill', 'auto', '全体設定')}${btn('skill', 'none', 'なし')}${[...Array(n).keys()].map((i) =>
+      ${btn('skill', 'auto', '全体設定')}${btn('skill', 'smart', '優先＋おまかせ')}${btn('skill', 'none', 'なし')}${[...Array(n).keys()].map((i) =>
         skillUnlocked(op, i, state) ? btn('skill', i + 1, `S${i + 1}`) : `<button disabled class="muted">S${i + 1}🔒</button>`).join('')}${btn('skill', 'best', '一番強い')}</div></div>`;
   // スキルなし／各スキル使用時の比較表
   const rows = [[-1, 'スキルなし'], ...[...Array(n).keys()].filter((i) => skillUnlocked(op, i, state)).map((i) => [i, op.skillPow[i]?.name || `S${i + 1}`])];
@@ -892,19 +930,47 @@ function stageOptions(selected, withNone) {
     (stages.length ? `<optgroup label="自分のステージ">${stages.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</optgroup>` : '');
 }
 
+// 編成の計算に使う敵（ステージの代表の敵。なければ目安の敵）と、その敵に求められる役割
+const DEFAULT_ENEMY = { n: '防御500・術耐性30の敵', def: 500, res: 30 };
+function stageTarget(st) {
+  const c = st?.conds?.find((x) => x.target && ENEMIES[x.target] && x.value === 'burst') || st?.conds?.find((x) => x.target && ENEMIES[x.target]);
+  return { enemy: c ? ENEMIES[c.target] : DEFAULT_ENEMY, role: c?.value };
+}
+// 編成の中でそのキャラが使うスキル（計算設定・優先スキル・ステージから）
+function teamSkill(id, t) {
+  const op = OPMAP[id]; if (!op) return null;
+  const state = id === t.support ? null : stateOf(id);
+  if (dmgType(op) === 'heal') return hpsInfo(id, state);
+  const { enemy, role } = stageTarget(findStage(t.stage));
+  return dpsInfo(id, enemy, state, role);
+}
+
+let teamUndo = null;          // おまかせで組み直す前の編成 { id, slots }
+let stageChanged = null;      // ステージを変えたばかりの編成の id（組み直すか聞く）
 function renderTeam() {
   if (!OPS.length) return;
   const t = currentTeam();
   $('#teamSelect').innerHTML = teams.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   $('#teamStage').innerHTML = stageOptions(t.stage, true);
 
+  // 計算・スキルの設定（編成を組む前に決められるよう、枠の上に置く）
+  const empty = !t.slots.some(Boolean);
+  const open = ui.teamCalcOpen ?? empty;
+  const a = calcCfg.all;
+  const skName = { smart: '優先＋おまかせ', pref: '優先スキル', best: '一番強い', none: 'スキルなし' }[a.skill] || `S${a.skill}`;
+  $('#teamCalc').innerHTML = `<details class="teamcalc" ${open ? 'open' : ''}><summary>計算・スキルの設定 <span class="muted small">（スキル：${skName}・素質${a.talent ? 'ON' : 'OFF'}・${a.mode === 'avg' ? '平均' : '発動中'}）</span></summary>
+    ${calcBarHtml()}<p class="hint">ここでの設定で、おまかせ編成の選び方と下のダメージ計算が変わります。優先スキルは「手持ち」でキャラをタップして決めます。</p></details>`;
+  $('#teamCalc details').ontoggle = (e) => { ui.teamCalcOpen = e.target.open; save(KEY.ui, ui); };
+  bindCalcBar(() => renderTeam(), $('#teamCalc'));
+
   $('#slots').innerHTML = t.slots.map((id, i) => {
     const op = OPMAP[id];
     if (!op) return `<div class="slot empty" data-i="${i}">＋ ${i + 1}</div>`;
     const r = roster[id];
+    const d = teamSkill(id, t); const mk = skillMark(d);
     return `<div class="slot r${op.rarity}" data-i="${i}"><b>${esc(op.name)}</b>
       <span class="muted">${PROFESSIONS[op.prof]}・${esc(op.subName)}</span><br>
-      <span class="small">${r ? `昇進${r.elite} Lv${r.level}` : '<span class="ng-text">未所持</span>'}</span></div>`;
+      <span class="small">${r ? `昇進${r.elite} Lv${r.level}` : '<span class="ng-text">未所持</span>'}${mk ? ` <span class="skmark" title="${d.why ? WHY_JA[d.why] + 'のでおまかせで切り替え' : d.pref === d.sk ? '優先スキル' : ''}">${mk}</span>` : ''}</span></div>`;
   }).join('');
   const sup = OPMAP[t.support];
   $('#slots').innerHTML += sup
@@ -983,8 +1049,7 @@ function renderAnalysis(t) {
   if (st) html += stageCheckCard(st, members, t);
 
   html += autoFillBtn(t);
-  box.innerHTML = calcBarHtml() + html;
-  bindCalcBar(() => renderTeam());
+  box.innerHTML = stageChangedHtml(t) + html;
 
   box.querySelectorAll('.cand.add').forEach((c) => (c.onclick = () => {
     const i = t.slots.indexOf(null);
@@ -1031,17 +1096,13 @@ function stageCheckCard(st, members, t) {
 
 // 編成全体の秒間ダメージ（脆弱は重ならないので編成内の最大値を全員に掛ける）
 function teamDamageCard(members, st, t) {
-  const tid = st?.conds?.find((c) => c.target && ENEMIES[c.target] && c.value === 'burst')?.target || st?.conds?.find((c) => c.target && ENEMIES[c.target])?.target;
-  const enemy = tid ? ENEMIES[tid] : { n: '防御500・術耐性30の敵', def: 500, res: 30 };
+  const { enemy, role } = stageTarget(st);
   const rows = members.map((m) => {
     const state = m.id === t.support ? null : stateOf(m.id);
-    const d = dpsInfo(m.id, enemy, state);
+    const d = dpsInfo(m.id, enemy, state, role);
     // その人の結果から脆弱分を外しておく（あとで編成の最大値を全員に掛ける）
-    const o = optFor(m.id);
-    const sk = o.skill === 'best' ? -1 : typeof o.skill === 'number' ? o.skill - 1 : -1;
-    const r = calcOp(m, state, enemy, { talent: o.talent, skill: sk }, dmgType(m));
-    const frag = r?.frag || 0;
-    return { m, v: d ? d.dps / (1 + frag) : 0, frag, skill: d?.skill || '' };
+    const frag = d?.frag || 0;
+    return { m, v: d ? d.dps / (1 + frag) : 0, frag, skill: d?.skill || '', why: d?.why };
   }).filter((x) => x.v > 0 || x.frag > 0);
   if (!rows.length) return '';
   const frag = Math.max(0, ...rows.map((x) => x.frag));
@@ -1051,31 +1112,52 @@ function teamDamageCard(members, st, t) {
     <p class="small">対象：${esc(enemy.n)}（防御${enemy.def}・術耐性${enemy.res}）</p>
     <p><b style="font-size:1.3rem">${Math.round(total)}</b> <span class="small muted">/秒${frag ? `（脆弱+${Math.round(frag * 100)}%を全員に適用）` : ''}</span></p>
     ${enemy.hp ? `<p class="small muted">全員で攻撃した場合、約${(enemy.hp / Math.max(1, total)).toFixed(1)}秒で倒せる計算（HP${enemy.hp}）</p>` : ''}
-    <div class="small">${rows.slice(0, 6).map((x) => `${esc(x.m.name)} ${Math.round(x.v * (1 + frag))}${x.skill ? `（${esc(x.skill.split(' ')[0])}）` : ''}`).join('、')}</div>
-    <p class="hint">計算設定（素質・スキル・平均/発動中・召喚物）どおり。全員が同じ敵を同時に攻撃した場合の目安です。</p></div>`;
+    <div class="small">${rows.slice(0, 6).map((x) => `${esc(x.m.name)} ${Math.round(x.v * (1 + frag))}${x.skill ? `（${esc(x.skill.split(' ')[0])}${x.why ? '↻' : ''}）` : ''}`).join('、')}</div>
+    <p class="hint">上の計算設定（素質・スキル・平均/発動中・召喚物）どおり。全員が同じ敵を同時に攻撃した場合の目安です。★＝優先スキル、↻＝ステージに合う・ダメージが大きいのでおまかせで切り替えたスキル。</p></div>`;
 }
 
 function autoFillBtn(t) {
-  return t.slots.includes(null) ? '<button class="btn ghost" id="autoFill">空き枠をおまかせで埋める</button><p class="hint">ステージ条件 → 足りない職業 → 育成度の高い順に入れます</p>' : '';
+  const hasEmpty = t.slots.includes(null); const hasAny = t.slots.some(Boolean);
+  const undo = teamUndo?.id === t.id;
+  return `<div class="autofill">${hasEmpty ? '<button class="btn ghost" id="autoFill">空き枠をおまかせで埋める</button>' : ''}
+    ${hasAny ? '<button class="btn ghost" id="autoRebuild">おまかせで組み直す（空きがなくても入れ替え）</button>' : ''}
+    ${undo ? '<button class="btn small ghost" id="autoUndo">組み直す前に戻す</button>' : ''}</div>
+    <p class="hint">ステージ条件 → 足りない職業 → 育成度の高い順に入れます（上の計算設定・優先スキルで強さを比べます）。組み直しても編成は消えず、メンバーだけ入れ替わります</p>`;
+}
+const stageChangedHtml = (t) => stageChanged === t.id && t.slots.some(Boolean)
+  ? `<div class="card notice"><b>ステージを変えました</b><p class="small">今のメンバーのまま使うか、新しいステージに合わせておまかせで組み直せます。</p>
+      <div class="row"><button class="btn" data-rebuild>おまかせで組み直す</button><button class="btn ghost" data-keep>このまま使う</button></div></div>` : '';
+// おまかせ編成。fresh = true なら今のメンバーを外してから組む（サポートはそのまま）
+function autoBuild(t, fresh) {
+  if (fresh) { teamUndo = { id: t.id, slots: [...t.slots] }; t.slots = Array(t.slots.length || 12).fill(null); }
+  const put = (id) => { const i = t.slots.indexOf(null); if (i >= 0 && id && !t.slots.includes(id) && id !== t.support) t.slots[i] = id; };
+  const best = (fn, c) => OPS.filter((o) => owned(o.id) && !t.slots.includes(o.id) && o.id !== t.support && fn(o)).sort(byFit(c))[0]?.id;
+  const st = findStage(t.stage);
+  st?.rec?.forEach((id) => put(owned(id) ? id : similarOwned(id, t.slots.filter(Boolean), 1)[0]?.id));
+  st?.conds.forEach((c) => {
+    if (!t.slots.some((id) => matchCond(OPMAP[id], c))) put(best((o) => matchCond(o, c), c));
+  });
+  PROF_KEYS.forEach((k) => { if (!t.slots.some((id) => OPMAP[id]?.prof === k)) put(best((o) => o.prof === k)); });
+  for (let guard = 0; guard < 12 && t.slots.includes(null); guard++) { const id = best(() => true); if (!id) break; put(id); }
+  stageChanged = null;
+  save(KEY.teams, teams); renderTeam();
+  if (fresh) {
+    const before = new Set(teamUndo.slots.filter(Boolean));
+    const n = t.slots.filter((id) => id && !before.has(id)).length;
+    toast(n ? `${n}人を入れ替えました` : '今のメンバーが一番合っています');
+  }
 }
 function bindAutoFill(t) {
-  const b = $('#autoFill'); if (!b) return;
-  b.onclick = () => {
-    const put = (id) => { const i = t.slots.indexOf(null); if (i >= 0 && id && !t.slots.includes(id) && id !== t.support) t.slots[i] = id; };
-    const best = (fn, c) => OPS.filter((o) => owned(o.id) && !t.slots.includes(o.id) && o.id !== t.support && fn(o)).sort(byFit(c))[0]?.id;
-    const st = findStage(t.stage);
-    st?.rec?.forEach((id) => put(owned(id) ? id : similarOwned(id, t.slots.filter(Boolean), 1)[0]?.id));
-    st?.conds.forEach((c) => {
-      if (!t.slots.some((id) => matchCond(OPMAP[id], c))) put(best((o) => matchCond(o, c), c));
-    });
-    PROF_KEYS.forEach((k) => { if (!t.slots.some((id) => OPMAP[id]?.prof === k)) put(best((o) => o.prof === k)); });
-    for (let guard = 0; guard < 12 && t.slots.includes(null); guard++) { const id = best(() => true); if (!id) break; put(id); }
-    save(KEY.teams, teams); renderTeam();
-  };
+  const on = (sel, fn) => { const b = $('#analysis').querySelector(sel); if (b) b.onclick = fn; };
+  on('#autoFill', () => autoBuild(t, false));
+  on('#autoRebuild', () => autoBuild(t, true));
+  on('[data-rebuild]', () => autoBuild(t, true));
+  on('[data-keep]', () => { stageChanged = null; renderTeam(); });
+  on('#autoUndo', () => { t.slots = teamUndo.slots; teamUndo = null; save(KEY.teams, teams); renderTeam(); toast('元に戻しました'); });
 }
 
 $('#teamSelect').onchange = (e) => { ui.team = e.target.value; save(KEY.ui, ui); renderTeam(); };
-$('#teamStage').onchange = (e) => { currentTeam().stage = e.target.value; save(KEY.teams, teams); renderTeam(); };
+$('#teamStage').onchange = (e) => { const t = currentTeam(); t.stage = e.target.value; stageChanged = t.id; save(KEY.teams, teams); renderTeam(); };
 $('#teamNew').onclick = () => {
   const t = { id: uid(), name: `編成${teams.length + 1}`, slots: Array(12).fill(null), stage: '' };
   teams.push(t); ui.team = t.id; save(KEY.teams, teams); save(KEY.ui, ui); renderTeam();
@@ -1303,9 +1385,9 @@ function renderGameStage(sid) {
     html += `<div class="cond"><div class="head"><span>${esc(condLabel(c))}</span>
       <span class="${mine.length ? 'ok-text' : 'ng-text'}">${mine.length ? `所持 ${mine.length}人` : '持っていない'}</span></div>
       <div class="reason">${esc(c.reason)}</div>
-      ${c.target && ENEMIES[c.target] ? `<div class="reason">ダメージは「${esc(ENEMIES[c.target].n)}」（防御${ENEMIES[c.target].def}・術耐性${ENEMIES[c.target].res}）への秒間ダメージ（素質・スキルは上の計算設定どおり。スキルは発動中の値）</div>` : ''}
+      ${c.target && ENEMIES[c.target] ? `<div class="reason">ダメージは「${esc(ENEMIES[c.target].n)}」（防御${ENEMIES[c.target].def}・術耐性${ENEMIES[c.target].res}）への秒間ダメージ（素質・スキルは上の計算設定どおり。↻＝ステージに合うので優先スキルから切り替え）</div>` : ''}
       ${mine.length ? `<div class="cands">${mine.slice(0, 6).map((o) => {
-        const lab = c.target ? dpsLabel(o.id, ENEMIES[c.target]) : c.value === 'heal' ? ` <span class="muted">回復${Math.round(hpsOf(o.id))}/秒</span>` : '';
+        const lab = c.target ? dpsLabel(o.id, ENEMIES[c.target], c.value) : c.value === 'heal' ? ` <span class="muted">回復${Math.round(hpsOf(o.id))}/秒</span>` : '';
         return `<span class="cand r${o.rarity}">${esc(o.name)} ${trainBadge(o.id, dg)}${lab}</span>`;
       }).join('')}</div>`
         : `<div class="small muted">例：${OPS.filter((o) => matchCond(o, c, null)).slice(0, 5).map((o) => esc(o.name)).join('、')}</div>`}
@@ -1328,7 +1410,7 @@ function renderGameStage(sid) {
   html += `<div class="card"><h3>メモ</h3><textarea id="stageMemo" placeholder="配置のコツ、動画のポイントなど">${esc(n.memo)}</textarea></div>
     <button class="btn" id="gsToTeam">このステージで編成する</button>`;
   $('#gsView').innerHTML = html;
-  bindCalcBar(() => renderGameStage(sid));
+  bindCalcBar(() => renderGameStage(sid), $('#gsView'));
 
   const re = () => { saveNotes(); renderGameStage(sid); };
   $('#addVideo').onclick = () => {
@@ -1363,26 +1445,29 @@ function bestVs(e) {
 // まとめての計算設定バー（全員に適用。キャラごとの設定は編集画面で上書き）
 function calcBarHtml() {
   const a = calcCfg.all;
-  const sk = [['none', '使わない'], ['best', '一番強い'], [1, 'S1'], [2, 'S2'], [3, 'S3']];
+  const sk = [['smart', '優先＋おまかせ'], ['pref', '優先スキル'], ['best', '一番強い'], ['none', '使わない'], [1, 'S1'], [2, 'S2'], [3, 'S3']];
+  const skHint = { smart: '手持ちで決めた優先スキルで計算。ほかのスキルの方がステージの役割に合う・ダメージが15%以上大きいときはそちら（↻）。決めていないキャラは一番強いスキル',
+    pref: '手持ちで決めた優先スキルで計算（決めていないキャラは一番強いスキル）', best: '覚えているスキルの中で一番強いもの', none: 'スキルを使わない通常攻撃だけ' }[a.skill] || '全員そのスキル番号で計算（ないキャラは通常攻撃）';
   const nPer = Object.keys(calcCfg.per).length;
   return `<div class="card calcbar"><div class="small"><b>ダメージ計算（全員まとめて）</b></div>
     <div class="row"><span class="small muted">素質</span><div class="seg" data-calc="talent">
       <button data-v="1" class="${a.talent ? 'on' : ''}">ON</button><button data-v="0" class="${a.talent ? '' : 'on'}">OFF</button></div></div>
     <div class="row"><span class="small muted">スキル</span><div class="seg" data-calc="skill">${sk.map(([v, l]) =>
       `<button data-v="${v}" class="${a.skill === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <p class="hint">${skHint}</p>
     <div class="row"><span class="small muted">数値</span><div class="seg" data-calc="mode">
       <button data-v="avg" class="${a.mode === 'avg' ? 'on' : ''}">SP込みの平均</button><button data-v="active" class="${a.mode === 'active' ? 'on' : ''}">スキル発動中</button></div></div>
     <div class="row"><span class="small muted">召喚物</span><div class="seg" data-calc="summon">
       <button data-v="1" class="${a.summon ? 'on' : ''}">含める</button><button data-v="0" class="${a.summon ? '' : 'on'}">含めない</button></div></div>
     ${nPer ? `<p class="hint">個別設定しているキャラ：${nPer}人 <button class="btn small ghost" data-calc-reset>個別設定を解除</button></p>` : ''}</div>`;
 }
-function bindCalcBar(rerender) {
-  document.querySelectorAll('[data-calc] button').forEach((b) => (b.onclick = () => {
+function bindCalcBar(rerender, root = document) {
+  root.querySelectorAll('[data-calc] button').forEach((b) => (b.onclick = () => {
     const k = b.parentElement.dataset.calc; const v = b.dataset.v;
     calcCfg.all[k] = k === 'talent' || k === 'summon' ? v === '1' : /^\d$/.test(v) ? Number(v) : v;
     saveCalc(); rerender();
   }));
-  const r = document.querySelector('[data-calc-reset]');
+  const r = root.querySelector('[data-calc-reset]');
   if (r) r.onclick = () => { calcCfg.per = {}; saveCalc(); rerender(); };
 }
 

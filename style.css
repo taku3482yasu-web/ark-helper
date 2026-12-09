@@ -182,3 +182,12 @@ table.calc th:first-child { text-align: left; font-weight: 600; }
 table.calc tr:first-child th { color: var(--muted); font-weight: 400; }
 table.calc tr.summon th, table.calc tr.summon td { color: var(--warn); }
 .mech { color: var(--accent); margin-top: 2px; }
+
+/* 編成の上の計算設定・おまかせ */
+.teamcalc { margin: 6px 0 10px; }
+.teamcalc > summary { cursor: pointer; padding: 6px 0; font-weight: 700; }
+.teamcalc .calcbar { margin-top: 6px; }
+.skmark { display: inline-block; padding: 0 5px; border-radius: 6px; background: var(--panel2); font-weight: 700; }
+.pref { color: var(--accent); }
+.autofill { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.card.notice { border-color: var(--accent); }
